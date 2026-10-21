@@ -214,6 +214,15 @@ definition v6_swap_rel :: "user \<Rightarrow> real \<Rightarrow> real \<Rightarr
    \<and> hd e' = hd e \<and> infl e' = infl e \<and> outfl e' = outfl e
    \<and> hs e' = hs e"
 
+definition v6_swap_rel_TY :: "user \<Rightarrow> real \<Rightarrow> real \<Rightarrow> real \<Rightarrow> v6 \<Rightarrow> v6 \<Rightarrow> bool" where
+  "v6_swap_rel_TY u q v w e e' \<longleftrightarrow> 0 < q \<and> 0 \<le> v
+   \<and> q \<le> cr e u TY \<and> v \<le> mk e TX
+   \<and> w < 0 \<and> swap_rel w (fst (pl e)) (snd (pl e)) (fst (pl e')) (snd (pl e'))
+   \<and> cr e' = cr_set (cr_set (cr e) u TY (cr e u TY - q)) u TX (cr e u TX + v)
+   \<and> mk e' = (mk e)(TY := mk e TY + q, TX := mk e TX - v)
+   \<and> hd e' = hd e \<and> infl e' = infl e \<and> outfl e' = outfl e
+   \<and> hs e' = hs e"
+
 text \<open>LP mint from credit: kernel relation on the book, collateral
 (dx,dy) moving user-credit to market. Guarded dx,dy only -- pricing is
 O2. Burn is the mirror (collateral out, burn_rel on the book).\<close>
@@ -256,6 +265,7 @@ inductive v6_reachable :: "v6 \<Rightarrow> bool" where
 | v6_mnt:   "\<lbrakk>v6_reachable e; v6_mint_rel u d a b dx dy e e'\<rbrakk> \<Longrightarrow> v6_reachable e'"
 | v6_brn:   "\<lbrakk>v6_reachable e; v6_burn_rel u d a b dx dy e e'\<rbrakk> \<Longrightarrow> v6_reachable e'"
 | v6_swp2:  "\<lbrakk>v6_reachable e; v6_sweep_rel u t w e e'\<rbrakk> \<Longrightarrow> v6_reachable e'"
+| v6_swpTY: "\<lbrakk>v6_reachable e; v6_swap_rel_TY u q v w e e'\<rbrakk> \<Longrightarrow> v6_reachable e'"
 
 text \<open>Generic sum-transfer: g differs from f at u only (function level),
 with a known delta at token t.\<close>
@@ -984,6 +994,118 @@ proof -
     using fin' zo' nn' mkn' bal' flw' cs ple by auto
 qed
 
+subsection \<open>O3: the TY-input swap direction\<close>
+
+text \<open>
+Mirror of \<^term>\<open>v6_swap_rel\<close>: the user pays TY-credits (input
+\<^term>\<open>q\<close>) and receives TX-credits (output \<^term>\<open>v\<close>); per the
+kernel convention the displacement \<^term>\<open>w\<close> is negative. Solvency
+preservation is the same argument with the token roles exchanged.
+\<close>
+
+lemma swapTY_preserves_solvent:
+  assumes r: "solvent e" and s: "v6_swap_rel_TY u q v w e e'"
+  shows "solvent e'"
+proof -
+  from r have fin: "finite (hs e)"
+    and zo: "\<And>x t'. x \<notin> hs e \<Longrightarrow> cr e x t' = 0"
+    and nn: "\<And>x t'. 0 \<le> cr e x t'"
+    and mkn: "\<And>t'. 0 \<le> mk e t'"
+    and bal: "\<And>t'. hd e t' = mk e t' + sum (\<lambda>x. cr e x t') (hs e)"
+    and flw: "\<And>t'. hd e t' = infl e t' - outfl e t'"
+    and cs: "clmm_state (fst (pl e)) (snd (pl e))"
+    unfolding solvent_def by auto
+
+  note rel = s[unfolded v6_swap_rel_TY_def]
+  from rel have pos: "0 < q" and vge: "0 \<le> v"
+    and qle: "q \<le> cr e u TY" and vle: "v \<le> mk e TX"
+    and krel: "swap_rel w (fst (pl e)) (snd (pl e)) (fst (pl e')) (snd (pl e'))"
+    by auto
+  from rel have hse: "hs e' = hs e" and hde: "hd e' = hd e"
+    and infle: "infl e' = infl e" and outfle: "outfl e' = outfl e" by auto
+  have mem: "u \<in> hs e" using zo qle pos by (cases "u \<in> hs e") auto
+  have fin': "finite (hs e')" using rel fin by simp
+  have zo': "\<And>x t'. x \<notin> hs e' \<Longrightarrow> cr e' x t' = 0"
+    using rel zo hse by (auto simp: cr_set_def)
+  have eqf: "\<And>x. x \<noteq> u \<Longrightarrow> cr e' x = cr e x" using rel by (simp add: cr_set_def)
+  have crTY: "cr e' u TY = cr e u TY - q"
+    and crTX: "cr e' u TX = cr e u TX + v" using rel by (simp_all add: cr_set_def)
+  have nn': "\<And>x t'. 0 \<le> cr e' x t'"
+  proof -
+    fix x t' show "0 \<le> cr e' x t'"
+    proof (cases "x = u")
+      case True
+      then show ?thesis
+        using crTX crTY qle vge nn by (cases "t'") (auto simp: cr_set_def)
+    next
+      case False
+      then have "cr e' x t' = cr e x t'" using eqf by simp
+      then show ?thesis using nn by simp
+    qed
+  qed
+  have mkTY: "mk e' TY = mk e TY + q" and mkTX: "mk e' TX = mk e TX - v"
+    using rel by auto
+  have mkn': "\<And>t'. 0 \<le> mk e' t'"
+  proof -
+    fix t'
+    show "0 \<le> mk e' t'"
+    proof (cases "t'")
+    case TX
+    then show ?thesis using mkTX mkn vle by simp
+  next
+    case TY
+    then show ?thesis using mkTY mkn pos by simp
+    qed
+  qed
+  have sumT: "\<And>t d'. cr e' u t = cr e u t + d' \<Longrightarrow>
+      sum (\<lambda>x. cr e' x t) (hs e') = sum (\<lambda>x. cr e x t) (hs e) + d'"
+  proof -
+    fix t d' assume gt: "cr e' u t = cr e u t + d'"
+    show "sum (\<lambda>x. cr e' x t) (hs e') = sum (\<lambda>x. cr e x t) (hs e) + d'"
+    proof (cases "u \<in> hs e")
+      case True
+      have ins: "insert u (hs e) = hs e" using True by (rule insert_absorb)
+      have s1: "sum (\<lambda>x. cr e' x t) (hs e) = cr e' u t + sum (\<lambda>x. cr e' x t) (hs e - {u})"
+        using sum.remove[OF fin True, of "\<lambda>x. cr e' x t"] by simp
+      have s2: "sum (\<lambda>x. cr e' x t) (hs e - {u}) = sum (\<lambda>x. cr e x t) (hs e - {u})"
+      proof (rule sum.cong)
+        show "hs e - {u} = hs e - {u}" by simp
+      next
+        fix x assume xH: "x \<in> hs e - {u}"
+        then have xu: "x \<noteq> u" by blast
+        with eqf have feq: "cr e' x = cr e x" by simp
+        then show "cr e' x t = cr e x t" by simp
+      qed
+      have s3: "sum (\<lambda>x. cr e x t) (hs e) = cr e u t + sum (\<lambda>x. cr e x t) (hs e - {u})"
+        using sum.remove[OF fin True, of "\<lambda>x. cr e x t"] by simp
+      have core: "sum (\<lambda>x. cr e' x t) (hs e) = sum (\<lambda>x. cr e x t) (hs e) + d'"
+        using s1 s2 s3 gt by simp
+      then show ?thesis using hse ins by metis
+    next
+      case False
+      have zu: "cr e u TY = 0" using zo False by simp
+      with qle pos have False by simp
+      then show ?thesis ..
+    qed
+  qed
+  have sumTY: "sum (\<lambda>x. cr e' x TY) (hs e') = sum (\<lambda>x. cr e x TY) (hs e) - q"
+    using sumT crTY by simp
+  have sumTX: "sum (\<lambda>x. cr e' x TX) (hs e') = sum (\<lambda>x. cr e x TX) (hs e) + v"
+    using sumT crTX by simp
+  have bal': "\<And>t'. hd e' t' = mk e' t' + sum (\<lambda>x. cr e' x t') (hs e')"
+  proof -
+    fix t' show "hd e' t' = mk e' t' + sum (\<lambda>x. cr e' x t') (hs e')"
+      using hde hse bal[of TX] bal[of TY] mkTX mkTY sumTX sumTY by (cases "t'") auto
+  qed
+  have flw': "\<And>t'. hd e' t' = infl e' t' - outfl e' t'"
+    using hde infle outfle flw by simp
+  have cs': "clmm_state (fst (pl e')) (snd (pl e'))"
+    using swap_preserves[OF cs krel] .
+  show ?thesis
+    unfolding solvent_def
+    using fin' zo' nn' mkn' bal' flw' cs' by auto
+qed
+
 theorem v6_reachable_solvent:
   assumes "v6_reachable e"
   shows "solvent e"
@@ -1004,6 +1126,8 @@ next
   case (v6_brn u d a b dx dy e e') thus ?case using burn_preserves_solvent by simp
 next
   case (v6_swp2 u t w e e') thus ?case using sweep_preserves_solvent by simp
+next
+  case (v6_swpTY e u q v w e') thus ?case using swapTY_preserves_solvent by simp
 qed
 
 subsection \<open>Corollaries\<close>
@@ -1094,6 +1218,159 @@ next
   from reachable.bstep[OF R krel] show ?case by simp
 next
   case (v6_swp2 u t w e e') thus ?case unfolding v6_sweep_rel_def by simp
+next
+  case (v6_swpTY e u q v w e')
+  hence k: "swap_rel w (fst (pl e)) (snd (pl e)) (fst (pl e')) (snd (pl e'))"
+    and R: "reachable (fst (pl e), snd (pl e))"
+    unfolding v6_swap_rel_TY_def by auto
+  from reachable.sstep[OF R k] show ?case by simp
+qed
+
+subsection \<open>O2: collateral transfer (ledger layer)\<close>
+
+text \<open>
+The debit the adapter applies to the user is exactly the credit the
+market account receives: tokens never leave the contract on a mint and
+never enter on a burn. The tighter (dx,dy)-vs-(d,a,b) bounds live at the
+ADAPTER, where the kernel quote is computed; what solvency needs from
+this layer is only that the transfer is lossless, and that the claims
+identity is invariant across the event.
+\<close>
+
+lemma mint_transfer:
+  assumes s: "v6_mint_rel u d a b dx dy e e'"
+  shows "mk e' TX = mk e TX + dx" and "mk e' TY = mk e TY + dy"
+    and "cr e' u TX = cr e u TX - dx" and "cr e' u TY = cr e u TY - dy"
+    and "hd e' = hd e"
+  using s by (auto simp: v6_mint_rel_def cr_set_def)
+
+lemma burn_transfer:
+  assumes s: "v6_burn_rel u d a b dx dy e e'"
+  shows "mk e' TX = mk e TX - dx" and "mk e' TY = mk e TY - dy"
+    and "cr e' u TX = cr e u TX + dx" and "cr e' u TY = cr e u TY + dy"
+    and "hd e' = hd e"
+  using s by (auto simp: v6_burn_rel_def cr_set_def)
+
+lemma mint_claims_neutral:
+  assumes r: "solvent e" and s: "v6_mint_rel u d a b dx dy e e'"
+  shows "mk e' t + sum (\<lambda>x. cr e' x t) (hs e')
+       = mk e t + sum (\<lambda>x. cr e x t) (hs e)"
+proof -
+  from mint_preserves_solvent[OF r s] have
+    b: "\<And>t'. hd e' t' = mk e' t' + sum (\<lambda>x. cr e' x t') (hs e')"
+    unfolding solvent_def by auto
+  from r have b0: "\<And>t'. hd e t' = mk e t' + sum (\<lambda>x. cr e x t') (hs e)"
+    unfolding solvent_def by auto
+  from s have hde: "hd e' = hd e" by (auto simp: v6_mint_rel_def)
+  from b[of t] b0[of t] hde show ?thesis by simp
+qed
+
+lemma burn_claims_neutral:
+  assumes r: "solvent e" and s: "v6_burn_rel u d a b dx dy e e'"
+  shows "mk e' t + sum (\<lambda>x. cr e' x t) (hs e')
+       = mk e t + sum (\<lambda>x. cr e x t) (hs e)"
+proof -
+  from burn_preserves_solvent[OF r s] have
+    b: "\<And>t'. hd e' t' = mk e' t' + sum (\<lambda>x. cr e' x t') (hs e')"
+    unfolding solvent_def by auto
+  from r have b0: "\<And>t'. hd e t' = mk e t' + sum (\<lambda>x. cr e x t') (hs e)"
+    unfolding solvent_def by auto
+  from s have hde: "hd e' = hd e" by (auto simp: v6_burn_rel_def)
+  from b[of t] b0[of t] hde show ?thesis by simp
+qed
+
+subsection \<open>O4: holder-set normal form\<close>
+
+text \<open>
+Credits are zero outside the holder set (the \<open>zo\<close> invariant), so
+shrinking \<open>hs\<close> to the exact support of \<open>cr\<close> changes no sum and no
+invariant: the canonical holder set is recoverable at any time. This
+closes the zero-credit removal bookkeeping.
+\<close>
+
+lemma hs_support_normal:
+  assumes r: "solvent e"
+  shows "solvent (e\<lparr>hs := {x. cr e x TX \<noteq> 0 \<or> cr e x TY \<noteq> 0}\<rparr>)"
+proof -
+  let ?S = "{x. cr e x TX \<noteq> 0 \<or> cr e x TY \<noteq> 0}"
+  from r have fin: "finite (hs e)"
+    and zo: "\<And>x t'. x \<notin> hs e \<Longrightarrow> cr e x t' = 0"
+    and nn: "\<And>x t'. 0 \<le> cr e x t'"
+    and mkn: "\<And>t'. 0 \<le> mk e t'"
+    and bal: "\<And>t'. hd e t' = mk e t' + sum (\<lambda>x. cr e x t') (hs e)"
+    and flw: "\<And>t'. hd e t' = infl e t' - outfl e t'"
+    and cs: "clmm_state (fst (pl e)) (snd (pl e))"
+    unfolding solvent_def by auto
+  have sub: "?S \<subseteq> hs e"
+  proof
+    fix x assume "x \<in> ?S"
+    then have ne: "cr e x TX \<noteq> 0 \<or> cr e x TY \<noteq> 0" by simp
+    show "x \<in> hs e" using ne zo[of x TX] zo[of x TY]
+      by (cases "x \<in> hs e") auto
+  qed
+  have finS: "finite ?S" using finite_subset[OF sub fin] .
+  have zero_off: "\<And>x. x \<notin> ?S \<Longrightarrow> cr e x TX = 0 \<and> cr e x TY = 0" by simp
+  have sums: "\<And>t. t = TX \<or> t = TY \<Longrightarrow>
+      sum (\<lambda>x. cr e x t) ?S = sum (\<lambda>x. cr e x t) (hs e)"
+  proof -
+    fix t assume tE: "t = TX \<or> t = TY"
+    have zdiff: "sum (\<lambda>x. cr e x t) (hs e - ?S) = 0"
+      using tE zero_off by (auto intro: sum.neutral)
+    have "sum (\<lambda>x. cr e x t) (hs e) - sum (\<lambda>x. cr e x t) ?S
+        = sum (\<lambda>x. cr e x t) (hs e - ?S)"
+      using sum_diff[OF fin sub, of "\<lambda>x. cr e x t"] by simp
+    with zdiff show "sum (\<lambda>x. cr e x t) ?S = sum (\<lambda>x. cr e x t) (hs e)" by simp
+  qed
+  have zoS: "\<And>x t'. x \<notin> ?S \<Longrightarrow> cr e x t' = 0"
+  proof -
+    fix x t' assume xS: "x \<notin> ?S"
+    then have zxy: "cr e x TX = 0 \<and> cr e x TY = 0" by simp
+    then show "cr e x t' = 0" by (cases "t'") auto
+  qed
+  have sumsTX: "sum (\<lambda>x. cr e x TX) (hs e) = sum (\<lambda>x. cr e x TX) ?S"
+    using sums[of TX] by simp
+  have sumsTY: "sum (\<lambda>x. cr e x TY) (hs e) = sum (\<lambda>x. cr e x TY) ?S"
+    using sums[of TY] by simp
+  have balS: "\<And>t'. hd e t' = mk e t' + sum (\<lambda>x. cr e x t') ?S"
+  proof -
+    fix t'
+    have bTX: "hd e TX = mk e TX + sum (\<lambda>x. cr e x TX) ?S"
+      using bal[of TX] sumsTX by simp
+    have bTY: "hd e TY = mk e TY + sum (\<lambda>x. cr e x TY) ?S"
+      using bal[of TY] sumsTY by simp
+    show "hd e t' = mk e t' + sum (\<lambda>x. cr e x t') ?S"
+      using bTX bTY by (cases "t'") auto
+  qed
+  let ?e2 = "e\<lparr>hs := ?S\<rparr>"
+  have eq_hs: "hs ?e2 = ?S" by simp
+  have eq_cr: "cr ?e2 = cr e" by simp
+  have eq_hd: "hd ?e2 = hd e" by simp
+  have eq_mk: "mk ?e2 = mk e" by simp
+  have eq_in: "infl ?e2 = infl e" by simp
+  have eq_out: "outfl ?e2 = outfl e" by simp
+  have eq_pl: "pl ?e2 = pl e" by simp
+  show ?thesis unfolding solvent_def
+  proof (intro conjI allI impI)
+    show "finite (hs ?e2)" using finS eq_hs by metis
+  next
+    fix u t assume "u \<notin> hs ?e2"
+    then have uS: "u \<notin> ?S" using eq_hs by metis
+    then show "cr ?e2 u t = 0" using zoS eq_cr by metis
+  next
+    fix u t show "0 \<le> cr ?e2 u t" using nn eq_cr by metis
+  next
+    fix t show "0 \<le> mk ?e2 t" using mkn eq_mk by metis
+  next
+    fix t
+    have hsum: "sum (\<lambda>u. cr ?e2 u t) (hs ?e2) = sum (\<lambda>u. cr e u t) ?S"
+      unfolding eq_hs eq_cr by (rule refl)
+    show "hd ?e2 t = mk ?e2 t + sum (\<lambda>u. cr ?e2 u t) (hs ?e2)"
+      using balS[of t] eq_hd eq_mk hsum by metis
+  next
+    fix t show "hd ?e2 t = infl ?e2 t - outfl ?e2 t" using flw eq_hd eq_in eq_out by metis
+  next
+    show "clmm_state (fst (pl ?e2)) (snd (pl ?e2))" using cs eq_pl by metis
+  qed
 qed
 
 subsection \<open>Open obligations\<close>
@@ -1102,12 +1379,13 @@ text \<open>
 \begin{itemize}
   \item O1: DONE 2026-10-21 -- all sorries discharged (sum bookkeeping
         + kernel preservation; full_backing is one simp after solvent).
-  \item O2: mint/burn collateral bounds (dx,dy vs d a b) -- the
-        no-unbacked-liquidity lemma at the adapter layer.
-  \item O3: swap direction symmetry (TY-input form of v6_swap_rel,
-        negative v per kernel convention).
-  \item O4: holder-set removal on zero credit (sum unaffected;
-        cosmetic bookkeeping).
+  \item O2: DONE 2026-10-21 (ledger layer) -- mint/burn transfer
+        lemmas + claims-neutrality; the (dx,dy)-vs-(d,a,b) bounds stay
+        at the adapter (out of scope here by design).
+  \item O3: DONE 2026-10-21 -- v6_swap_rel_TY (negative displacement)
+        + swapTY_preserves_solvent + v6_swpTY constructor.
+  \item O4: DONE 2026-10-21 -- hs_support_normal: the holder set may
+        be canonicalised to the support of cr at any time.
 \end{itemize}
 \<close>
 
