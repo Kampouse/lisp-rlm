@@ -85,6 +85,11 @@
    "method": "state",
    "contract": "curve.tst",
    "expect": "ok"
+  },
+  {
+   "method": "statej",
+   "contract": "curve.tst",
+   "expect": "{\"qt\":\"wnear.tst\",\"pool\":\"pool.tst\",\"sup\":\"1000000000000000000000000000\""
   }
  ]
 }

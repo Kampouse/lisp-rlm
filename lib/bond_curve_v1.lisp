@@ -350,6 +350,21 @@
 
 (export "init" c-init)
 (export "state" c-state)
+
+;; JSON state twin — machine-readable books for the SDK (same values as
+;; `state`; numbers are digit-strings, u128-safe). Account ids pass raw
+;; per the ft2n/clmm_pool_v2 json-set precedent (ids are quote-safe).
+(define (c-statej)
+  (json-set (json-set (json-set (json-set (json-set (json-set (json-set
+    (json-set "{}" "qt" (json-quote (c-bz "C|QT")))
+    "pool" (json-quote (c-bz "C|POOL")))
+    "sup" (json-quote (c-bz "C|SUP")))
+    "x" (json-quote (c-x)))
+    "y" (json-quote (c-y)))
+    "r" (json-quote (c-bz "C|R")))
+    "sold" (json-quote (c-bz "C|SOLD")))
+    "grad" (json-quote (c-bz "C|GRAD"))))
+(export "statej" c-statej)
 (export "quote_buy" c-quote-buy)
 (export "quote_sell" c-quote-sell)
 (export "ft_on_transfer" c-on-transfer)
