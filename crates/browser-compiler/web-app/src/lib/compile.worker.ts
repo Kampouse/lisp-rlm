@@ -27,6 +27,13 @@ self.onmessage = async (e: MessageEvent) => {
   const start = performance.now();
   try {
     await ensureReady();
+    // Mirrors compile() on the main thread: the TS dialect targets NEAR
+    // (P1) only. Without this guard a TS source compiled with a non-P1
+    // target falls through to the Lisp parser and surfaces as a cryptic
+    // "Parse error: unexpected …" instead of the real message.
+    if (lang === 'ts' && target !== 'p1') {
+      throw new Error(`TS dialect currently supports the P1 (NEAR) target only, got "${target}"`);
+    }
     let wasmBytes: Uint8Array;
     switch (target) {
       case 'p1':

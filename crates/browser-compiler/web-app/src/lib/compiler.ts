@@ -1044,7 +1044,15 @@ export async function runNear(
     return diff;
   };
 
-  // Helper: run a method (or all methods) — shared between passes
+  // Helper: recognized NEAR aborts — success returns and clean panics
+  // (optionally with a message). These never abort a method sweep.
+  const isNearAbort = (m: string | undefined) =>
+    m === 'NEAR_RETURN' || m === 'NEAR panic' || (m?.startsWith('NEAR panic:') ?? false);
+
+  // Helper: run a method (or all methods) — shared between passes.
+  // All-methods sweep NEVER dies at the first trap: methods have
+  // heterogeneous signatures and one shared args box, so a trap on
+  // method A (e.g. missing arg) must not hide results of B..Z.
   const runMethods = () => {
     if (options?.method) {
       const fn = exports[options.method] as Function | undefined;
@@ -1052,7 +1060,18 @@ export async function runNear(
         throw new Error(`Method "${options.method}" not found. Available: ${methods.join(', ')}`);
       }
       nearStdout += `▸ ${options.method}()\n`;
-      callFn(fn);
+      try {
+        callFn(fn);
+      } catch (e: any) {
+        // NEAR_RETURN = success return; NEAR panic = clean abort (message
+        // is captured via the panic hook and shown in the panel). Anything
+        // else is a hard trap (e.g. missing-arg parse) — name the method.
+        if (!isNearAbort(e?.message)) {
+          throw new Error(
+            `${options.method}() trapped: ${e?.message ?? String(e)} — check the args match this method's parameters`,
+          );
+        }
+      }
     } else {
       for (const name of allExports) {
         if (name === '_run' || name === 'memory') continue;
@@ -1060,8 +1079,12 @@ export async function runNear(
           nearStdout += `▸ ${name}()\n`;
           callFn(exports[name] as Function);
         } catch (e: any) {
-          if (e?.message === 'NEAR_RETURN' || e?.message === 'NEAR panic') continue;
-          throw e;
+          // Recognized aborts (NEAR_RETURN / NEAR panic) continue silently —
+          // the panic message lands in nearPanic/logs. Unknown traps get a
+          // named ✗ line but never abort the sweep.
+          if (isNearAbort(e?.message)) continue;
+          nearStdout += `✗ ${name}() trapped: ${e?.message ?? String(e)} — check the args match this method's parameters\n`;
+          continue;
         }
       }
     }
@@ -1133,7 +1156,15 @@ export async function runNear(
       if (options?.method) {
         const fn = exports2[options.method] as Function;
         nearStdout += `▸ ${options.method}()\n`;
-        callFn(fn);
+        try {
+          callFn(fn);
+        } catch (e: any) {
+          if (!isNearAbort(e?.message)) {
+            throw new Error(
+              `${options.method}() trapped: ${e?.message ?? String(e)} — check the args match this method's parameters`,
+            );
+          }
+        }
       } else {
         for (const name of allExports) {
           if (name === '_run' || name === 'memory') continue;
@@ -1141,8 +1172,9 @@ export async function runNear(
             nearStdout += `▸ ${name}()\n`;
             callFn(exports2[name] as Function);
           } catch (e: any) {
-            if (e?.message === 'NEAR_RETURN' || e?.message === 'NEAR panic') continue;
-            throw e;
+            if (isNearAbort(e?.message)) continue;
+            nearStdout += `✗ ${name}() trapped: ${e?.message ?? String(e)} — check the args match this method's parameters\n`;
+            continue;
           }
         }
       }
@@ -1156,7 +1188,7 @@ export async function runNear(
       }
     }
   } catch (err: unknown) {
-    if (!(err instanceof Error && (err.message === 'NEAR_RETURN' || err.message === 'NEAR panic' || err.message?.startsWith('NEAR panic:')))) {
+    if (!(err instanceof Error && isNearAbort(err.message))) {
       throw err;
     }
   }

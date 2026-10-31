@@ -639,6 +639,7 @@
     activeFileId = id;
     source = f.source;
     target = f.target;
+    syncLangFromSource(source, f.name);  // .ts ↔ .lisp files must re-lang the compiler
     if (editorInstance) editorInstance.setValue(source);
     result = null;
     runResult = null;
@@ -1338,11 +1339,27 @@
     }
   }
 
+  // Restore the source language from a file restore / shared link.
+  // The file-restore paths used to skip this: a saved main.ts reloaded
+  // with sourceLang stuck on 'lisp' compiled TS through the Lisp parser
+  // → "Parse error: unexpected `)` …" and the playground looked dead.
+  function syncLangFromSource(src: string, fileName?: string) {
+    let lang: SourceLang;
+    if (fileName?.endsWith('.ts')) lang = 'ts';
+    else if (fileName?.endsWith('.lisp')) lang = 'lisp';
+    else lang = /^\s*(export|import|const|let|type|interface|async\s+function|function)\b/m.test(src) ? 'ts' : 'lisp';
+    setSourceLang(lang);
+  }
+
   function selectExample(index: number) {
     activeExample = index;
     source = examples[index].source;
     target = examples[index].target;
     setSourceLang(examples[index].lang ?? 'lisp');
+    // Args must follow the example: the previous example's args are almost
+    // certainly wrong here (e.g. {"account_id": …} against deposit(amt))
+    // and wrong args trap the first Run with an opaque unreachable.
+    nearInputJson = examples[index].defaultArgs ?? '';
     if (editorInstance) editorInstance.setValue(source);
     result = null;
     deployResult = null;
@@ -1479,6 +1496,7 @@
       source = ex.source;
       target = urlState.target || ex.target;
       sourceLang = ex.lang ?? 'lisp';
+      nearInputJson = ex.defaultArgs ?? '';  // keep Run working off a shared link
       const fileLang: SourceLang = sourceLang;
       activeExample = urlState.example;
       if (editorInstance) {
@@ -1493,6 +1511,7 @@
     } else if (urlState.source) {
       source = urlState.source;
       if (urlState.target) target = urlState.target;
+      syncLangFromSource(source);  // legacy code= links can carry TS
       if (editorInstance) editorInstance.setValue(source);
       // Save URL code into current file or create one
       if (files.length === 0) createFile('shared.lisp');
@@ -1504,6 +1523,7 @@
       activeFileId = targetFile.id;
       source = targetFile.source;
       target = targetFile.target;
+      syncLangFromSource(source, targetFile.name);  // a restored main.ts must compile as TS
       if (editorInstance) editorInstance.setValue(source);
     } else if (storedState) {
       source = storedState.source;
@@ -1511,6 +1531,7 @@
       activeExample = storedState.activeExample;
       autoCompile = storedState.autoCompile;
       replMode = storedState.replMode;
+      syncLangFromSource(source);  // legacy state has no filename — sniff the content
       if (editorInstance) editorInstance.setValue(source);
       // Migrate existing code into a file
       const file: VFile = { id: generateId(), name: 'main.lisp', source, target, updatedAt: Date.now() };
@@ -1593,12 +1614,15 @@
       source = decoded;
       if (urlTarget) target = urlTarget;
       activeExample = -1;
+      // Share links can carry TS sources — detect instead of assuming Lisp
+      syncLangFromSource(decoded);
+      const sharedName = sourceLang === 'ts' ? 'shared.ts' : 'shared.lisp';
       if (editorInstance) {
         editorInstance.setValue(source);
         const model = editorInstance.getModel();
-        if (model) monaco.editor.setModelLanguage(model, 'lisp-rlm');
+        if (model) monaco.editor.setModelLanguage(model, sourceLang === 'ts' ? 'typescript' : 'lisp-rlm');
       }
-      const file: VFile = { id: generateId(), name: 'shared.lisp', source, target, updatedAt: Date.now() };
+      const file: VFile = { id: generateId(), name: sharedName, source, target, updatedAt: Date.now() };
       files = [file];
       activeFileId = file.id;
       saveFiles();

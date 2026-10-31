@@ -13,6 +13,8 @@ export interface Example {
   lang?: 'ts';
   account?: string;      // sandbox account for the MAIN contract (multi-contract examples)
   sidecars?: Sidecar[];  // extra contracts deployed alongside — run via the receipt engine
+  defaultArgs?: string;  // args JSON pre-loaded for this example's entry method
+                         // (NEAR panel) — keeps Run working on example switch
 }
 
 export const examples: Example[] = [
@@ -205,6 +207,7 @@ export function tally(b: Ballot, stamp: number) {
   },
   {
     name: 'Lending (TS)',
+    defaultArgs: '{"amt": "10000000000000000000000000"}',  // deposit(amt) — 10 NEAR
     icon: '🏦',
     target: 'near',
     lang: 'ts',
@@ -306,6 +309,7 @@ export function health(): any {
   },
   {
     name: 'Token (TS)',
+    defaultArgs: '{"to": "owner.test.near", "amount": "1000000000000000000000000"}',  // ftMint(to, amount)
     icon: '🪙',
     target: 'near',
     lang: 'ts',
@@ -454,6 +458,7 @@ export function ftTransferFrom(from: string, to: string, amount: bigint): string
   },
   {
     name: 'FT-Lend (TS)',
+    defaultArgs: '{"to": "browser-user.testnet", "amount": "1000000000000000000000000"}',  // ftMint(to, amount)
     icon: '🏦',
     target: 'near',
     lang: 'ts',
@@ -552,6 +557,7 @@ export function lendHealth(): string {
   },
   {
     name: 'HTLC Escrow (TS)',
+    defaultArgs: '{"recipient": "alice.test.near", "secret": "s3cret", "amount": "1000000000000000000000000", "timeoutSec": "600"}',  // escrowNew(...)
     icon: '🔐',
     target: 'near',
     lang: 'ts',
@@ -628,6 +634,7 @@ export function escrowRefund(id: bigint): string {
   },
   {
     name: 'Atomic Swap (TS)',
+    defaultArgs: '{"amountA": "1000000000000000000000000", "amountB": "500000000000000000000000", "timeoutSec": "600", "secret": "s3cret"}',  // swapNew(...)
     icon: '🔄',
     target: 'near',
     lang: 'ts',
@@ -814,6 +821,7 @@ export function swapRefundB(id: bigint): string {
   },
   {
     name: 'Cross-Contract FT (TS)',
+    defaultArgs: '{"to": "borrower.test.near", "amount": "1000000000000000000000000"}',  // lend(to, amount)
     icon: '🔗',
     target: 'near',
     lang: 'ts',
