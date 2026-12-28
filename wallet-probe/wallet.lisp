@@ -90,7 +90,14 @@
       (if (= 1 (w-amt-ok (default (near/json_get_str "amt") "")))
           (if (= 0 (str-len (default (near/json_get_str "to") "")))
               (near/return_str "bad to")
-              (if (= 1 (near/p256_verify
+              ;; balance guard BEFORE verify (cheap-first): refuse transfers
+              ;; the account can't cover — the transfer promise is fire-and-
+              ;; forget, so an overdraw would silently desync the ledger.
+              ;; u128/lt returns a TAGGED BOOL (true=9,false=1): never wrap
+              ;; in (= 1 ...) — test via (not ...), the session-expiry idiom.
+              (if (not (u128/lt (near/account_balance_str)
+                                (default (near/json_get_str "amt") "")))
+                  (if (= 1 (near/p256_verify
                          (hex-decode (default (near/json_get_str "sig") ""))
                          (near/sha256 (str-cat "npw-lisp-v2:" (default (near/json_get_str "nonce") "") ":" (default (near/json_get_str "to") "") ":" (default (near/json_get_str "amt") "")))
                          (hex-decode (default (near/storage_get "w:pk33") ""))))
@@ -99,7 +106,8 @@
                     (near/storage_set "sp:total" (u128/add (default (near/storage_get "sp:total") "0") (default (near/json_get_str "amt") "")))
                     (near/transfer_u128 (default (near/json_get_str "to") "") (default (near/json_get_str "amt") ""))
                     (near/return_str "ok"))
-                  (near/return_str "bad sig")))
+                  (near/return_str "bad sig"))
+              (near/return_str "insufficient")))
           (near/return_str "bad amt"))
       (near/return_str "bad nonce")))
 
@@ -135,7 +143,10 @@
                (not (u128/lt (near/block_timestamp) (default (near/storage_get "w:sk_exp") "0"))))
           (near/return_str "session expired")
           (if (= 1 (w-amt-ok (default (near/json_get_str "amt") "")))
-              (if (= 1 (near/ed25519_verify
+              ;; balance guard before verify (see w-execute-signed)
+              (if (not (u128/lt (near/account_balance_str)
+                                (default (near/json_get_str "amt") "")))
+                  (if (= 1 (near/ed25519_verify
                          (hex-decode (default (near/json_get_str "sig") ""))
                          (str-cat "npw-lisp-s:" (default (near/json_get_str "nonce") "") ":" (default (near/json_get_str "amt") ""))
                          (hex-decode (default (near/storage_get "w:sk") ""))))
@@ -145,6 +156,7 @@
                     (near/transfer_u128 (near/predecessor_account_id) (default (near/json_get_str "amt") ""))
                     (near/return_str "ok"))
                   (near/return_str "bad session sig"))
+              (near/return_str "insufficient"))
               (near/return_str "bad amt")))
       (near/return_str "bad nonce")))
 

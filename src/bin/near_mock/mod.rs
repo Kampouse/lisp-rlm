@@ -2612,13 +2612,32 @@ pub(crate) fn run_scenario_opts(
                 let cur = state.lock().unwrap().storage.clone();
                 let want = snapshots
                     .get(other)
-                    .ok_or(format!("step {}: unknown snapshot '{}'", i, other))?;
+                    .ok_or(format!("step {}: expect_same_storage_as: unknown snapshot '{}'", i, other))?;
                 if &cur == want {
                     println!("  ✓ storage identical to snapshot '{}'", other);
                 } else {
                     println!("  ✗ storage DIVERGED from snapshot '{}'", other);
                     fail += 1;
                 }
+                did = true;
+            }
+            // set_bal: seed/debit an account's near-bal (bookkeeping) —
+            // {"set_bal": "acct", "amount": "<u128 yocto>"}. Needed to test
+            // balance-gated money paths (account_balance reads \0near-bal).
+            if let (Some(acct), Some(amt)) = (
+                step.get("set_bal").and_then(|s| s.as_str()),
+                step.get("amount")
+                    .and_then(|a| a.as_str().map(String::from).or_else(|| a.as_i64().map(|n| n.to_string()))),
+            ) {
+                let val: u128 = amt
+                    .parse()
+                    .map_err(|_| format!("step {}: set_bal: bad amount '{}'", i, amt))?;
+                state
+                    .lock()
+                    .unwrap()
+                    .storage
+                    .insert(prefixed_key(acct, b"\x00near-bal"), val.to_string().into_bytes());
+                println!("  💰 set_bal {} = {}", acct, val);
                 did = true;
             }
             // asset assertions can run without a method (post-check a prior

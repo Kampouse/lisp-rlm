@@ -118,6 +118,8 @@ const KNOWN_BUILTINS: &[&str] = &[
     "load_u128",
     "attached-deposit-u128",
     "attached_deposit_u128",
+    "account-balance-str",
+    "account_balance_str",
     "transfer",
     "account-balance",
     "account_balance",

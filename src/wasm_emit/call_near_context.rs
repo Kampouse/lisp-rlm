@@ -124,6 +124,21 @@ impl WasmEmitter {
                 Ok(v)
             }
             "near/account_balance" => self.read_u128_low(12),
+            "near/account_balance_str" => {
+                // Decimal u128 STRING — the low-u64 int form truncates any
+                // balance > 2^64 yocto (~18.4 NEAR), useless for real money
+                // guards. Same pattern as attached_deposit_u128 above:
+                // host 12 writes the 16B LE u128 at TEMP_MEM, shared helper
+                // renders it exactly.
+                let mut v = Vec::new();
+                v.push(Instruction::I64Const(TEMP_MEM as i64)); // balance_ptr
+                self.need_host(12);
+                v.push(Self::host_call(12)); // account_balance -> 16B LE at TEMP_MEM
+                let h = self.ensure_u128_str_helpers();
+                v.push(Instruction::I64Const(TEMP_MEM as i64)); // lo@0, hi@8
+                v.push(Self::call_user(h.to_str));
+                Ok(v)
+            }
             "near/account_balance_high" => self.read_u128_high(12),
             "near/account_locked_balance" => self.read_u128_low(13),
             "near/account_locked_balance_high" => self.read_u128_high(13),

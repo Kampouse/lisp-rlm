@@ -183,6 +183,9 @@ const KNOWN_NEAR_FUNCS: &[&str] = &[
     "json_get_u128",
     "json_return_int",
     "json_return_str",
+    // Decimal u128 balance string (low-u64 int form truncates > 18.4 NEAR;
+    // emitter arm in call_near_context.rs, host 12 + to_str helper)
+    "account_balance_str",
 ];
 
 fn is_known_near_func(name: &str) -> bool {
@@ -1324,6 +1327,12 @@ impl TcEnv {
         // rendered via the shared __h_u128_to_str helper)
         env.insert_mono(
             "near/attached_deposit_u128".into(),
+            TcType::Arrow(vec![], Box::new(TcType::Con(TcCon::Str))),
+        );
+        // near/account_balance_str : () → str (decimal u128 string — the
+        // low-u64 int form truncates balances > 2^64 yocto ≈ 18.4 NEAR)
+        env.insert_mono(
+            "near/account_balance_str".into(),
             TcType::Arrow(vec![], Box::new(TcType::Con(TcCon::Str))),
         );
         // near/store_u128 : str → str → nil

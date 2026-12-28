@@ -85,3 +85,24 @@ On-chain battery on gkfund1 (nonce 11 → 18): deploy+rotate-same-key in ONE ato
 
 Fixture notes: `/tmp/wv2.json` `priv` is a 64-char HEX STRING (not a byte list — Python `len/min/max` mislead); owner pub = `wv2.pk` = on-chain gkfund1 key (`p256:veaJY…`, also stored as `wv3.pk_b58`). `/tmp/wv3.json` `sess_priv` = 32B ed25519 SEED (nacl `fromSeed`). near-mock scenario `expect` matches output OR ANY storage kv substring — use long exact literals, never short fragments ("5" matches storage junk).
 
+## v5 — balance guard (2026-12-28, landed)
+
+Closes the fire-and-forget ledger-drift risk: transfers the balance can't cover are refused BEFORE verify (cheap-first, no nonce burn) in BOTH money paths:
+
+```lisp
+;; u128/lt returns a TAGGED BOOL (true=9,false=1): never wrap in (= 1 …) —
+;; test via (not …), the session-expiry idiom.
+(if (not (u128/lt (near/account_balance_str) amt))
+    <verify-and-transfer>
+    (near/return_str "insufficient"))
+```
+
+- **New builtin `near/account_balance_str`** (host 12 → 16B LE u128 → u128 decimal string): the old int form (`read_u128_low`) truncates balances > 2^64 yocto (~18.4 NEAR). Wired in `call_near_context.rs` (patterned on `attached_deposit_u128`), `types.rs` (insert_mono + `KNOWN_NEAR_FUNCS`), `verifier.rs` allowlist. **ptr-ABI convention CONFIRMED on real nearcore** (the guard read the true balance and blocked oversize live — the register-id worry is closed).
+- **near-mock `set_bal` bookkeeping step** (`{"set_bal":"acct","amount":"<u128>"}` seeds/debits `\0near-bal`): mock accounts start at balance 0 (the 1e6 NEAR default belongs to `near-mock.pool.near` only).
+- Mock battery `target/scenario-v5.json` (25 steps): **22/22** — insufficient refuses WITHOUT burning the nonce; all v4 regressions green. TTL literal correction: expiry = `2000003600000000000` (v4's stored `2000000003600000000000` was the assert's bug, not the contract's).
+
+**On-chain battery, gkfund1 (v4→v5, real sigs):** atomic deploy+rotate-same-key at nonce 19 ✓ → owner transfer "ok" (0.1 NEAR → gork, `sp:total` exact 1.2e23+1e23=2.2e23) → oversize 9.99e26 yocto → **"insufficient", nonce NOT burned** → `w_add_session` ttl 3600 (sk_exp = chain ts + 3.6e12 ns ✓ on real timestamps) → session oversize 5 NEAR → **"insufficient", nonce NOT burned**. gkfund1 ≈ 1.27 NEAR after.
+
+**Signing procedure for the battery (noble 2.x is a trap):** `@noble/curves` 2.0.1 `sign(digest, priv)` produces sigs the contract (and a from-scratch ECDSA check) REJECT — its self-verify passes but the bytes aren't plain r||s-over-digest; `{prehash:true}` failed on-chain too (supersedes the line-70 note). Battery sigs are made by a ~40-line pure-python P-256 ECDSA signer (single sha256 digest, low-s normalized, hand-verified with the same scalar math); session sigs = tweetnacl `sign.detached(ascii_msg, fromSeed(sess_priv))` — no prehash on the ed25519 path (contract signs the raw `npw-lisp-s:` string). Mock probe lesson: json-provided byte-ish args (hex sig/msg) get mangled by the runner's materialization — embed sig/pk33 as SOURCE LITERALS in probe contracts for crypto tests.
+
+
