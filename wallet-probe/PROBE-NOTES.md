@@ -37,7 +37,7 @@ On-chain regression fixture: **gkfund2.testnet** (code hash `ESGWZrg3xEKYqQE6DCS
 
 ## Remaining (low priority)
 - `near/kv` writes still ProhibitedInView (host rule, not a bug).
-- `near/p256_verify` traps on bad lengths — pre-validate 64/32/33 before calling.
+- **p256_verify length pre-validation DONE** (`call_near_crypto.rs`): sig≠64B or pk≠33B now yields 0 as the subexpression value (Block(Result i64) + Br guard) instead of the host's P256VerifyInvalidInput trap aborting the whole call. One malformed input used to kill e.g. the wallet's `(if (= 1 (near/p256_verify …)))` — now it takes the "bad sig" branch. Msg stays any-length (content-checked by host). Verified mock + on-chain gkfund2: vok=1, vshortpk=0, vshortsig=0; ed25519_verify needed no guard (host already rejects gracefully).
 
 - **ON-CHAIN DEPLOY (2026-12-28, gkfund1.testnet) — full pass.** deploy `2SmCkcjGVKCGKUzssghDUjDijv1LgJShNocwSaAbcuoE`; w_init OK; `w_public_key` view returns key; `w_verify` GOOD=**1** / tampered=**0** (real nearcore p256_verify, protocol 85+ live on testnet, prehash semantics = mock parity); `w_execute_signed` → "ok" (tx `FfoY17KbJsqeLwGtNbNKQxWSrwiefEddveLsL9LbWQJ9`, 1 yocto transferred, ledger `w_spent` = 1).
 - **`near/kv` is INT-ONLY**: stores the value as an 8-byte TAGGED i64 (call_near_storage.rs ~line 1050: `val_len=8, STORAGE_BUF`). A string value stores a dangling (tag,len,ptr) — same-tx reads still resolve (heap alive), cross-execution reads return zeros. String storage = `near/storage_set`/`near/storage_get` (write-through cache, flushed at the export boundary; crosspost-prod path).
