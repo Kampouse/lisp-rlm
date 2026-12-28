@@ -448,6 +448,7 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "str-repeat",
     "hex-encode",
     "base64-decode",
+    "base58-decode",
     "near/store-bytes",
     "near/load-bytes",
     "tag-test",

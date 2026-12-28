@@ -1795,6 +1795,11 @@ impl TcEnv {
             "base64-decode".into(),
             TcType::Arrow(vec![str_ty.clone()], Box::new(str_ty.clone())),
         );
+        // base58-decode : str → str (raw bytes as string; NEAR p256:… key format)
+        env.insert_mono(
+            "base58-decode".into(),
+            TcType::Arrow(vec![str_ty.clone()], Box::new(str_ty.clone())),
+        );
         // str-contains-byte : str → int → bool
         env.insert_mono(
             "str-contains-byte".into(),

@@ -388,40 +388,74 @@ impl WasmEmitter {
                 // (near/ed25519_verify signature message public_key) → bool
                 // All three args are byte strings (tagged Str)
                 // NEAR host: ed25519_verify(sig_len, sig_ptr, msg_len, msg_ptr, pk_len, pk_ptr) → u64 — idx 24
+                // ⚠ On real nearcore the host ABORTS the whole call with
+                // "ED25519 signature verification error: invalid public key
+                // length" when sig != 64 B or pk != 32 B (the mock host returns
+                // 0 — it does NOT reproduce the abort). Fail closed: pre-validate
+                // and yield tagged 0 as this subexpression's value.
                 let sig = self.expr(&a[0])?;
                 let msg = self.expr(&a[1])?;
                 let pk = self.expr(&a[2])?;
+                let sig_i = self.local_idx("__ed_sig");
+                let msg_i = self.local_idx("__ed_msg");
+                let pk_i = self.local_idx("__ed_pk");
                 let mut v = Vec::new();
-                // sig (param0, param1)
-                v.extend(sig.clone());
-                v.extend(self.emit_untag());
-                v.push(Instruction::I64Const(32));
-                v.push(Instruction::I64ShrU); // sig_len
+                // Evaluate each arg exactly once, save raw (len<<32)|ptr
                 v.extend(sig);
                 v.extend(self.emit_untag());
+                v.push(Instruction::LocalSet(sig_i));
+                v.extend(msg);
+                v.extend(self.emit_untag());
+                v.push(Instruction::LocalSet(msg_i));
+                v.extend(pk);
+                v.extend(self.emit_untag());
+                v.push(Instruction::LocalSet(pk_i));
+                // Block($done: result i64) — guard yields tagged 0 as the VALUE,
+                // so callers like `(if (= 1 (near/ed25519_verify …)))` keep working.
+                v.push(Instruction::Block(wasm_encoder::BlockType::Result(
+                    wasm_encoder::ValType::I64,
+                )));
+                v.push(Instruction::LocalGet(sig_i));
+                v.push(Instruction::I64Const(32));
+                v.push(Instruction::I64ShrU);
+                v.push(Instruction::I64Const(64));
+                v.push(Instruction::I64Ne);
+                v.push(Instruction::LocalGet(pk_i));
+                v.push(Instruction::I64Const(32));
+                v.push(Instruction::I64ShrU);
+                v.push(Instruction::I64Const(32));
+                v.push(Instruction::I64Ne);
+                v.push(Instruction::I32Or);
+                v.push(Instruction::If(BlockType::Empty));
+                v.push(Instruction::I64Const(0));
+                v.extend(self.emit_tag_num());
+                v.push(Instruction::Br(1)); // to $done end, carrying tagged 0
+                v.push(Instruction::End);
+                // sig (param0, param1)
+                v.push(Instruction::LocalGet(sig_i));
+                v.push(Instruction::I64Const(32));
+                v.push(Instruction::I64ShrU); // sig_len
+                v.push(Instruction::LocalGet(sig_i));
                 v.push(Instruction::I32WrapI64);
                 v.push(Instruction::I64ExtendI32U); // sig_ptr
                                                     // msg (param2, param3)
-                v.extend(msg.clone());
-                v.extend(self.emit_untag());
+                v.push(Instruction::LocalGet(msg_i));
                 v.push(Instruction::I64Const(32));
                 v.push(Instruction::I64ShrU); // msg_len
-                v.extend(msg);
-                v.extend(self.emit_untag());
+                v.push(Instruction::LocalGet(msg_i));
                 v.push(Instruction::I32WrapI64);
                 v.push(Instruction::I64ExtendI32U); // msg_ptr
                                                     // pk (param4, param5)
-                v.extend(pk.clone());
-                v.extend(self.emit_untag());
+                v.push(Instruction::LocalGet(pk_i));
                 v.push(Instruction::I64Const(32));
                 v.push(Instruction::I64ShrU); // pk_len
-                v.extend(pk);
-                v.extend(self.emit_untag());
+                v.push(Instruction::LocalGet(pk_i));
                 v.push(Instruction::I32WrapI64);
                 v.push(Instruction::I64ExtendI32U); // pk_ptr
                 v.push(Self::host_call(24)); // ed25519_verify — returns u64 directly (1=valid, 0=invalid)
                                              // Tag result as Num
                 v.extend(self.emit_tag_num());
+                v.push(Instruction::End); // $done — one tagged i64 on stack
                 Ok(v)
             }
             "schnorr-verify" => {

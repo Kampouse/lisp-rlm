@@ -21,6 +21,17 @@ Feasibility probe: passkey wallet core in lisp-rlm compiled Lisp (`near-compile`
   `(near/p256_verify (hex-decode (json…sig)) (hex-decode (json…msg)) (hex-decode pk))` → **1**.
 - Proper fix: copy-on-untag or per-call fresh buffers in `src/wasm_emit/` (see TASK-COMPILER-HARDENING.md). Money-shaped contracts must not rely on the workaround.
 
+## v3 — session keys + `p256:<base58>` handshake (2026-12-28, landed)
+
+- **Key format matches the Rust wallet**: `w_init` takes `p256:<base58 of 33B SEC1 compressed>`, stores it verbatim (`w_public_key` returns the `p256:` form), decodes to hex in `w:pk33` for verify. Decoded length ≠ 33 → "bad format". Needs `base58-decode` — wired into checker scope (types.rs) + compile gate (helpers.rs).
+- **Session keys**: ONE ed25519 session key in `w:sk`, registered/removed by the PASSKEY (`w_add_session` / `w_rm_session`, p256 sigs over `npw-lisp-a/r:<nonce>…`); session spends sign ASCII `npw-lisp-s:<nonce>:<amt>` directly (no prehash — ed25519). Shared nonce counter = strictly ordered ops.
+- **ed25519_verify emitter guard** (call_near_crypto.rs, same pattern as p256): real nearcore host ABORTS the whole call on sig≠64B/pk≠32B ("invalid public key length") — the mock host returns 0 and does NOT reproduce this. Emitter now pre-validates and yields tagged 0 as the subexpression value. Caught live when the cleared `w:sk` ("") hit the host. Regression: `eok`/`eshortpk`/`eshortsig` exports.
+- Args now evaluated exactly once (double-eval smell fixed like p256).
+
+Battery (mock AND on-chain gkfund1): init `p256:` form ✓ → raw-hex rejected → owner spend → add session (passkey) → session spend → replay rejected → rm → session spend now **graceful "bad session sig"** (was host abort pre-guard) → owner still works. Ledger exact: 7+1+2+1 = 14, nonce 11. gkfund1 needs ~0.26 NEAR rent for 74.6KB code (funded 1 NEAR from gork, tx `8Qe89zia…`).
+
+Test fixture keys: /tmp/wv2.json (owner p256 priv), /tmp/wv3.json (session ed25519 priv — probe-only, testnet).
+
 ## Money path v2 — replay protection + sig-bound amount (2026-12-28, landed)
 
 `w_execute_signed(sig, nonce, amt)`:
