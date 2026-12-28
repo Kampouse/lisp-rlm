@@ -977,6 +977,20 @@ impl WasmEmitter {
                 v.extend(val_expr);
                 let val_local = self.local_idx("__kv_val");
                 v.push(Instruction::LocalSet(val_local));
+                // Money-safety guard: near/kv persists an 8-byte TAGGED i64.
+                // A string value would write a dangling (tag,len,ptr) cell that
+                // reads back as zeros in every LATER execution (same-execution
+                // reads resolve via the heap). Trap loudly instead of silently
+                // corrupting wallet state — string values must use
+                // near/storage-set / near/storage-get.
+                v.push(Instruction::LocalGet(val_local));
+                v.push(Instruction::I64Const(7)); // tag = low 3 bits
+                v.push(Instruction::I64And);
+                v.push(Instruction::I64Const(TAG_NUM as i64)); // int-only
+                v.push(Instruction::I64Ne);
+                v.push(Instruction::If(BlockType::Empty));
+                v.push(Instruction::Unreachable);
+                v.push(Instruction::End);
                 // offset = 0
                 v.push(Instruction::I64Const(0));
                 v.push(Instruction::LocalSet(off));

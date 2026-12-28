@@ -1,0 +1,50 @@
+# Wallet-in-Lisp probe (wallet-probe/)
+
+Feasibility probe: passkey wallet core in lisp-rlm compiled Lisp (`near-compile` → standalone NEAR wasm). NOT production code.
+
+## Results
+
+- **p256 verify works end-to-end**: real @noble/curves v2 signature (`sign(digest, priv, {prehash:false})`, raw 64B r||s) → JSON args (hex) → `hex-decode` in Lisp → `near/p256_verify` host fn → **1**. Tampered msg → 0.
+- **Size**: full probe wasm (w_init + w_public_key + w_verify + w_execute_signed with spend ledger + transfer) ≈ **17.7KB** vs 445,868B Rust wallet wasm. At the 10× global-contract rent multiplier: **~1.8 NEAR vs 44.59 NEAR** deploy cost (~25×).
+- Host fns available in emitter (`src/wasm_emit/call_near_crypto.rs`): `near/p256_verify` (host idx 55, **protocol 85+**), `near/ed25519_verify` (idx 24), `near/sha256`; `near/transfer` (promise_batch_action_transfer 44); storage `near/kv`/`near/kv-get`; `near/json_get_str`; `hex-decode`/`hex-encode`; `str->num`; `near/random_seed`.
+
+## Blocker: let-bound buffer aliasing (compiler bug)
+
+```lisp
+(let ((sig (hex-decode a)) (msg (hex-decode b)) (pkb (hex-decode c)))
+  (near/p256_verify sig msg pkb))   ; → 0 (wrong bytes reach the host)
+```
+
+- Proven: `hex-encode(pkb)` in the same expression returns the **signature's** bytes (buffer reuse, no copy on untag/bind).
+- Lengths survive (64/32/33) but content is clobbered.
+- Workaround (probe uses it, `w-verify-raw`): single nested expression, no `let`:
+  `(near/p256_verify (hex-decode (json…sig)) (hex-decode (json…msg)) (hex-decode pk))` → **1**.
+- Proper fix: copy-on-untag or per-call fresh buffers in `src/wasm_emit/` (see TASK-COMPILER-HARDENING.md). Money-shaped contracts must not rely on the workaround.
+
+## Emitter fixes (2026-12-28, landed)
+
+1. **hex-encode static buffer → runtime heap** (`call_string.rs`): dst now `heap_bump_runtime(src_len*2)` — unique per call, safe to escape through let bindings/str-cat args. Regression: `regress/buffers.lisp` `hlet` (nested-let, the exact probe failure) = "1122|3344" in mock AND on-chain.
+2. **base64-decode static buffer → runtime heap** (same pattern, worst-case `ceil(src/4)*3+3` reserve). `b64d` = "616263" mock + on-chain.
+3. **near/kv int-only guard** (`call_near_storage.rs`): value tag `(v & 7) != TAG_NUM` → `unreachable` trap. String values previously persisted a dangling (tag,len,ptr) cell = zeros cross-execution. Mock + on-chain (gkfund2): `kvi` = "7" OK, `kvstr` = wasm unreachable trap.
+
+On-chain regression fixture: **gkfund2.testnet** (code hash `ESGWZrg3xEKYqQE6DCSV16fDbXKDcXkV7Ji7fvcpADTa`, 7,705 bytes, ~1.09 NEAR). Re-run: views hcat/hlet/b64d + txs kvi/kvstr.
+
+**Gotchas found while fixing:**
+- `target/release/near-compile` was a STALE Oct-17 copy — the real bin target is `compile`; refresh with `cp target/release/compile target/release/near-compile`. The wallet probe on gkfund1 was built by the old copy (byte-identical output here because wallet.lisp avoids the fixed paths).
+- `base64-encode`, `base64url-decode`, `base58-decode` emitter arms exist but are NOT wired into checker scope — unreachable from source (latent static buffers there, now also converted to runtime heap).
+- `str-repeat` still uses a static 4096 buffer with `next_data_offset` advanced late — needs reordering for runtime-size alloc; potential overflow if repeat*len > 4096. UNFIXED (only static-buffer emitter arm left that is both wired-in and escaping).
+- `near/kv` arg order (bytecode layer): `(near/kv val prefix part1 part2 …)`; wasm_emit arm concats parts to the key. Prefer `near/storage-set/get` for strings regardless.
+
+## Remaining (low priority)
+- str-repeat static buffer (above).
+- `near/kv` writes still ProhibitedInView (host rule, not a bug).
+- `near/p256_verify` traps on bad lengths — pre-validate 64/32/33 before calling.
+
+- **ON-CHAIN DEPLOY (2026-12-28, gkfund1.testnet) — full pass.** deploy `2SmCkcjGVKCGKUzssghDUjDijv1LgJShNocwSaAbcuoE`; w_init OK; `w_public_key` view returns key; `w_verify` GOOD=**1** / tampered=**0** (real nearcore p256_verify, protocol 85+ live on testnet, prehash semantics = mock parity); `w_execute_signed` → "ok" (tx `FfoY17KbJsqeLwGtNbNKQxWSrwiefEddveLsL9LbWQJ9`, 1 yocto transferred, ledger `w_spent` = 1).
+- **`near/kv` is INT-ONLY**: stores the value as an 8-byte TAGGED i64 (call_near_storage.rs ~line 1050: `val_len=8, STORAGE_BUF`). A string value stores a dangling (tag,len,ptr) — same-tx reads still resolve (heap alive), cross-execution reads return zeros. String storage = `near/storage_set`/`near/storage_get` (write-through cache, flushed at the export boundary; crosspost-prod path).
+- **Buffer clobber, on-chain only**: running `str=` on a let-bound buffer zeroed the value written afterwards (w_init stored 66 NUL bytes; mock did NOT reproduce — mock memory model differs). Rule: re-read args fresh at the consumption site; no string predicates on let-bound buffers.
+- `near/p256_verify` **traps on invalid input** (P256VerifyInvalidInput: sig≠64B / pk≠33B) instead of returning 0 — pre-validate lengths in the contract.
+- Money-safety gate denies bare `(near/json_get_str "k")` reads; `?? fallback` from the lint message is NOT valid syntax (undefined var) — the accepted shape is wrapping in `(default X "")` (checker's `in_default` exemption) or the 3+ arg buffer form.
+- Sequencing form is `begin` (not `do`). `str=` and `str-len` exist. `near-kit`: `transaction(signerId)` — the builder account IS the signer; contract goes in the action (`functionCall('contract', …)`).
+- near-mock semantics (crypto_real.rs): p256_verify = PrehashVerifier over the raw 32B digest, 33B sec1 compressed key, 64B r||s. Gas ≈ 1.44 Tgas per verify. `@noble/curves` v2 `sign()` hashes internally by default — pass `{prehash:false}` for prehashed input.
+- Deploy cost (regular, non-global): 26KB contract staked ~0.26 NEAR of gkfund1's 0.49 — no 10× multiplier (that's global-publish only). As global it'd be ~2.6 NEAR vs the Rust wallet's 44.59.

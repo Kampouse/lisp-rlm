@@ -2800,8 +2800,7 @@ impl WasmEmitter {
                 let off_i = self.local_idx("__he_off"); // src byte offset
                 let shift_i = self.local_idx("__he_shift");
                 let hex_byte_i = self.local_idx("__he_hb");
-                let alloc_base = self.next_data_offset.max(3072);
-                self.next_data_offset = (alloc_base + 4096) & !7;
+                let size_i = self.local_idx("__he_size");
                 let hex_table_off = self.alloc_data(b"0123456789abcdef");
                 let ma8 = wasm_encoder::MemArg {
                     offset: 0,
@@ -2821,17 +2820,14 @@ impl WasmEmitter {
                 v.push(Instruction::I32WrapI64);
                 v.push(Instruction::I64ExtendI32U);
                 v.push(Instruction::LocalSet(src_ptr_i));
-                // dst = alloc_base (8-byte aligned)
-                v.push(Instruction::I64Const(alloc_base as i64));
-                v.push(Instruction::LocalSet(dst_i));
-                // Zero the dst buffer first (clear 512 bytes = max 256 input bytes → 512 hex chars)
-                // Write 64 zero-words (512 / 8 = 64)
-                for off in (0..512).step_by(8) {
-                    v.push(Instruction::I64Const((alloc_base + off) as i64));
-                    v.push(Instruction::I32WrapI64);
-                    v.push(Instruction::I64Const(0));
-                    v.push(Instruction::I64Store(ma8));
-                }
+                // dst = runtime-heap alloc (unique per call — safe to escape).
+                // Static per-site buffers aliased when the tagged value outlived
+                // the next same-site call (two hex-encodes in one str-cat).
+                v.push(Instruction::LocalGet(src_len_i));
+                v.push(Instruction::I64Const(1));
+                v.push(Instruction::I64Shl); // size = src_len * 2
+                v.push(Instruction::LocalSet(size_i));
+                v.extend(self.emit_rtheap_alloc(dst_i, size_i));
                 // i = 0
                 v.push(Instruction::I64Const(0));
                 v.push(Instruction::LocalSet(i_i));
@@ -3009,13 +3005,13 @@ impl WasmEmitter {
                 v.push(Instruction::Br(0));
                 v.push(Instruction::End); // loop
                 v.push(Instruction::End); // block
-                                          // Return: (src_len*2 << 32) | alloc_base, tagged Str
+                                          // Return: (src_len*2 << 32) | dst, tagged Str
                 v.push(Instruction::LocalGet(src_len_i));
                 v.push(Instruction::I64Const(1));
                 v.push(Instruction::I64Shl); // * 2
                 v.push(Instruction::I64Const(32));
                 v.push(Instruction::I64Shl);
-                v.push(Instruction::I64Const(alloc_base as i64));
+                v.push(Instruction::LocalGet(dst_i));
                 v.push(Instruction::I64Or);
                 v.extend(self.emit_tag_str());
                 Ok(v)
@@ -3035,8 +3031,9 @@ impl WasmEmitter {
                 let c_i = self.local_idx("__b64d_c");
                 let d_i = self.local_idx("__b64d_d");
                 let val_i = self.local_idx("__b64d_val");
-                let alloc_base = self.next_data_offset.max(3072);
-                self.next_data_offset = (alloc_base + 8192) & !7;
+                // Runtime-heap dst: unique per call. Static per-site buffers aliased
+                // when a tagged result outlived the next same-site call (let / str-cat).
+                let dst_bump = self.heap_bump_runtime(8192, "__b64d_dst");
                 // Base64 decode table: 256 bytes, 0-63 for valid, 255 for invalid
                 let mut decode_table = vec![255u8; 256];
                 for (i, ch) in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -3063,8 +3060,7 @@ impl WasmEmitter {
                 v.push(Instruction::I32WrapI64);
                 v.push(Instruction::I64ExtendI32U);
                 v.push(Instruction::LocalSet(src_ptr_i));
-                v.push(Instruction::I64Const(alloc_base as i64));
-                v.push(Instruction::LocalSet(dst_i));
+                v.extend(dst_bump);
                 v.push(Instruction::I64Const(0));
                 v.push(Instruction::LocalSet(out_len_i));
                 v.push(Instruction::I64Const(0));
@@ -3213,7 +3209,7 @@ impl WasmEmitter {
                 v.push(Instruction::LocalGet(out_len_i));
                 v.push(Instruction::I64Const(32));
                 v.push(Instruction::I64Shl);
-                v.push(Instruction::I64Const(alloc_base as i64));
+                v.push(Instruction::LocalGet(dst_i));
                 v.push(Instruction::I64Or);
                 v.extend(self.emit_tag_str());
                 Ok(v)
@@ -3232,8 +3228,9 @@ impl WasmEmitter {
                 let b1_i = self.local_idx("__b64e_b1");
                 let idx_i = self.local_idx("__b64e_idx");
                 let tmp_i = self.local_idx_i32("__b64e_tmp");
-                let alloc_base = self.next_data_offset.max(3072);
-                self.next_data_offset = (alloc_base + 8192) & !7;
+                // Runtime-heap dst: unique per call. Static per-site buffers aliased
+                // when a tagged result outlived the next same-site call (let / str-cat).
+                let dst_bump = self.heap_bump_runtime(8192, "__b64e_dst");
                 // Base64 encode table: 64 bytes
                 let encode_table =
                     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -3258,8 +3255,7 @@ impl WasmEmitter {
                 v.push(Instruction::I64ExtendI32U);
                 v.push(Instruction::LocalSet(src_ptr_i));
                 // dst = alloc_base
-                v.push(Instruction::I64Const(alloc_base as i64));
-                v.push(Instruction::LocalSet(dst_i));
+                v.extend(dst_bump);
                 // i = 0, out = 0
                 v.push(Instruction::I64Const(0));
                 v.push(Instruction::LocalSet(i_i));
@@ -3569,7 +3565,7 @@ impl WasmEmitter {
                 v.push(Instruction::LocalGet(out_i));
                 v.push(Instruction::I64Const(32));
                 v.push(Instruction::I64Shl);
-                v.push(Instruction::I64Const(alloc_base as i64));
+                v.push(Instruction::LocalGet(dst_i));
                 v.push(Instruction::I64Or);
                 v.extend(self.emit_tag_str());
                 Ok(v)
@@ -3590,8 +3586,9 @@ impl WasmEmitter {
                 let d_i = self.local_idx("__b64ud_d");
                 let val_i = self.local_idx("__b64ud_val");
                 let remain_i = self.local_idx("__b64ud_remain");
-                let alloc_base = self.next_data_offset.max(3072);
-                self.next_data_offset = (alloc_base + 8192) & !7;
+                // Runtime-heap dst: unique per call. Static per-site buffers aliased
+                // when a tagged result outlived the next same-site call (let / str-cat).
+                let dst_bump = self.heap_bump_runtime(8192, "__b64ud_dst");
                 // Base64url decode table: 256 bytes, 0-63 for valid, 255 for invalid
                 let mut decode_table = vec![255u8; 256];
                 for (i, ch) in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -3618,8 +3615,7 @@ impl WasmEmitter {
                 v.push(Instruction::I32WrapI64);
                 v.push(Instruction::I64ExtendI32U);
                 v.push(Instruction::LocalSet(src_ptr_i));
-                v.push(Instruction::I64Const(alloc_base as i64));
-                v.push(Instruction::LocalSet(dst_i));
+                v.extend(dst_bump);
                 v.push(Instruction::I64Const(0));
                 v.push(Instruction::LocalSet(out_len_i));
                 v.push(Instruction::I64Const(0));
@@ -3804,7 +3800,7 @@ impl WasmEmitter {
                 v.push(Instruction::LocalGet(out_len_i));
                 v.push(Instruction::I64Const(32));
                 v.push(Instruction::I64Shl);
-                v.push(Instruction::I64Const(alloc_base as i64));
+                v.push(Instruction::LocalGet(dst_i));
                 v.push(Instruction::I64Or);
                 v.extend(self.emit_tag_str());
                 Ok(v)
@@ -3824,8 +3820,9 @@ impl WasmEmitter {
                 let decoded_i = self.local_idx("__b58d_decoded");
                 let tmp_i = self.local_idx("__b58d_tmp");
                 let leading_i = self.local_idx("__b58d_leading");
-                let alloc_base = self.next_data_offset.max(3072);
-                self.next_data_offset = (alloc_base + 8192) & !7;
+                // Runtime-heap dst: unique per call. Static per-site buffers aliased
+                // when a tagged result outlived the next same-site call (let / str-cat).
+                let dst_bump = self.heap_bump_runtime(8192, "__b58d_dst");
                 // Base58 decode table: 256 bytes, 0-57 for valid, 255 for invalid
                 let mut decode_table = vec![255u8; 256];
                 for (i, ch) in b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -3856,8 +3853,7 @@ impl WasmEmitter {
                 // Actually we need dst to be separate from the src data. Use alloc_base as the dst buffer.
                 // Zero out the dst buffer first (we'll use up to src_len + a few bytes)
                 // Actually, just use alloc_base directly. We'll keep output in little-endian there.
-                v.push(Instruction::I64Const(alloc_base as i64));
-                v.push(Instruction::LocalSet(dst_i));
+                v.extend(dst_bump);
                 // Zero out the buffer area we'll use (src_len + 32 bytes to be safe)
                 // For simplicity, zero 256 bytes — enough headroom
                 v.push(Instruction::I64Const(0));
@@ -4184,7 +4180,7 @@ impl WasmEmitter {
                 v.push(Instruction::LocalGet(out_len_i));
                 v.push(Instruction::I64Const(32));
                 v.push(Instruction::I64Shl);
-                v.push(Instruction::I64Const(alloc_base as i64));
+                v.push(Instruction::LocalGet(dst_i));
                 v.push(Instruction::I64Or);
                 v.extend(self.emit_tag_str());
                 Ok(v)
