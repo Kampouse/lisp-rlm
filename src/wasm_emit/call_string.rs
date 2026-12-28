@@ -2679,8 +2679,6 @@ impl WasmEmitter {
                 let rep_i = self.local_idx("__sr_rep");
                 let off_i = self.local_idx("__sr_off");
                 let j_i = self.local_idx("__sr_j");
-                let alloc_base = self.next_data_offset.max(3072);
-                // We'll allocate at alloc_base; advance next_data_offset later
                 let mut v = Vec::new();
                 // Eval string arg
                 v.extend(self.expr(&a[0])?);
@@ -2706,16 +2704,11 @@ impl WasmEmitter {
                 // Allocate that many bytes
                 v.push(Instruction::LocalSet(off_i));
                 let total_size_local = off_i;
-                v.push(Instruction::I64Const(alloc_base as i64));
-                v.push(Instruction::LocalSet(dst_i));
-                // Advance next_data_offset
-                let _new_offset = format!("{} + total_size rounded up", alloc_base);
-                // We'll fix next_data_offset after we know total_size... but it's runtime.
-                // For now, allocate a generous fixed buffer and advance by a worst-case amount.
-                // Actually, since count is often a literal, we can handle that. For runtime count,
-                // use a generous upper bound.
-                // Use a 4096-byte buffer at alloc_base.
-                self.next_data_offset = (alloc_base + 4096) & !7;
+                // dst = runtime-heap alloc of exactly total_size (unique per
+                // call). The old static 4096 buffer both aliased across
+                // same-site calls AND silently wrote past its reserve when
+                // src_len * count > 4096, corrupting neighboring data.
+                v.extend(self.emit_rtheap_alloc(dst_i, total_size_local));
                 // rep = 0
                 v.push(Instruction::I64Const(0));
                 v.push(Instruction::LocalSet(rep_i));
@@ -2778,11 +2771,11 @@ impl WasmEmitter {
                 v.push(Instruction::Br(0)); // continue outer
                 v.push(Instruction::End); // end outer loop
                 v.push(Instruction::End); // end outer block
-                                          // Return tagged string: (total_size << 32) | alloc_base, tagged as Str
+                                          // Return tagged string: (total_size << 32) | dst, tagged as Str
                 v.push(Instruction::LocalGet(total_size_local));
                 v.push(Instruction::I64Const(32));
                 v.push(Instruction::I64Shl);
-                v.push(Instruction::I64Const(alloc_base as i64));
+                v.push(Instruction::LocalGet(dst_i));
                 v.push(Instruction::I64Or);
                 v.extend(self.emit_tag_str());
                 Ok(v)

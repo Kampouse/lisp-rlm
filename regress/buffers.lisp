@@ -21,8 +21,21 @@
     (near/kv "t" "k" "v")
     (near/return_str "stored")))
 
+(define (srep)
+  (near/return_str (str-repeat "ab" 3)))
+
+(define (srep0)
+  (near/return_str (str-cat "[" (str-repeat "xy" 0) "]")))
+
+(define (sbig)
+  ;; 100-char literal x 50 = 5000 bytes > the old static 4096 reserve
+  (near/return_str (str-repeat "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789" 50)))
+
 (export "hcat" hcat)
 (export "hlet" hlet)
 (export "b64d" b64d)
 (export "kvi" kvi)
 (export "kvstr" kvstr)
+(export "srep" srep)
+(export "srep0" srep0)
+(export "sbig" sbig)

@@ -32,11 +32,10 @@ On-chain regression fixture: **gkfund2.testnet** (code hash `ESGWZrg3xEKYqQE6DCS
 **Gotchas found while fixing:**
 - `target/release/near-compile` was a STALE Oct-17 copy — the real bin target is `compile`; refresh with `cp target/release/compile target/release/near-compile`. The wallet probe on gkfund1 was built by the old copy (byte-identical output here because wallet.lisp avoids the fixed paths).
 - `base64-encode`, `base64url-decode`, `base58-decode` emitter arms exist but are NOT wired into checker scope — unreachable from source (latent static buffers there, now also converted to runtime heap).
-- `str-repeat` still uses a static 4096 buffer with `next_data_offset` advanced late — needs reordering for runtime-size alloc; potential overflow if repeat*len > 4096. UNFIXED (only static-buffer emitter arm left that is both wired-in and escaping).
+- **str-repeat** (`call_string.rs`): dst = `emit_rtheap_alloc(dst_i, total_size_local)` — exact runtime size. The old static 4096 buffer aliased across same-site calls AND silently wrote past its reserve when src_len*count > 4096, corrupting neighbors. Verified mock + on-chain (gkfund2): `srep`="ababab", `srep0`="[]", `sbig` (100-char literal ×50 = 5000 bytes, past the old 4096 reserve) returns the exact string; count=0 path OK.
 - `near/kv` arg order (bytecode layer): `(near/kv val prefix part1 part2 …)`; wasm_emit arm concats parts to the key. Prefer `near/storage-set/get` for strings regardless.
 
 ## Remaining (low priority)
-- str-repeat static buffer (above).
 - `near/kv` writes still ProhibitedInView (host rule, not a bug).
 - `near/p256_verify` traps on bad lengths — pre-validate 64/32/33 before calling.
 
