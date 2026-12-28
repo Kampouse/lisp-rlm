@@ -21,6 +21,17 @@ Feasibility probe: passkey wallet core in lisp-rlm compiled Lisp (`near-compile`
   `(near/p256_verify (hex-decode (json…sig)) (hex-decode (json…msg)) (hex-decode pk))` → **1**.
 - Proper fix: copy-on-untag or per-call fresh buffers in `src/wasm_emit/` (see TASK-COMPILER-HARDENING.md). Money-shaped contracts must not rely on the workaround.
 
+## Money path v2 — replay protection + sig-bound amount (2026-12-28, landed)
+
+`w_execute_signed(sig, nonce, amt)`:
+- signature covers `sha256("npw-lisp-v1:<nonce>:<amt>")` — amt comes from the SIGNED set (v1 took amt from unsigned JSON: sign once, drain forever)
+- strict nonce+1 gate over `w:nonce` (cheap check first — replays never pay for verify); failed calls don't burn the nonce
+- `w_nonce` view added; `near/sha256` composes with `str-cat`/`to-string` in-argument
+
+Battery (mock AND on-chain gkfund1): exec(1,5)="ok" → replay(1)="bad nonce" → skip(5)="bad nonce" → amt-swap (sig over (2,1), args amt=99)="bad sig", nonce stays 1 → exec(2,1)="ok" → w_spent=7, w_nonce=2. Real yoctoNEAR transfers hit gork on-chain.
+
+Test fixture keypair: /tmp/wv2.json (probe-only, testnet).
+
 ## Emitter fixes (2026-12-28, landed)
 
 1. **hex-encode static buffer → runtime heap** (`call_string.rs`): dst now `heap_bump_runtime(src_len*2)` — unique per call, safe to escape through let bindings/str-cat args. Regression: `regress/buffers.lisp` `hlet` (nested-let, the exact probe failure) = "1122|3344" in mock AND on-chain.
