@@ -69,3 +69,19 @@ On-chain regression fixture: **gkfund2.testnet** (code hash `ESGWZrg3xEKYqQE6DCS
 - Sequencing form is `begin` (not `do`). `str=` and `str-len` exist. `near-kit`: `transaction(signerId)` — the builder account IS the signer; contract goes in the action (`functionCall('contract', …)`).
 - near-mock semantics (crypto_real.rs): p256_verify = PrehashVerifier over the raw 32B digest, 33B sec1 compressed key, 64B r||s. Gas ≈ 1.44 Tgas per verify. `@noble/curves` v2 `sign()` hashes internally by default — pass `{prehash:false}` for prehashed input.
 - Deploy cost (regular, non-global): 26KB contract staked ~0.26 NEAR of gkfund1's 0.49 — no 10× multiplier (that's global-publish only). As global it'd be ~2.6 NEAR vs the Rust wallet's 44.59.
+
+## v4 — "fully work" pass (2026-12-28, landed)
+
+Four functional gaps in v3, fixed in `wallet.lisp` (10.4KB source → 105,667B wasm, validate ✓):
+
+1. **Signed destination** — v3 sent owner money to the CALLER (a relayed sig paid whoever submitted). v2 money msg = `npw-lisp-v2:<nonce>:<to>:<amt>`, sha256→p256; contract transfers to the signed `to`.
+2. **u128 amounts** — v3's `str->num`/i64 path capped at ~9.2e18 yocto ≈ 0.0000092 NEAR. v4 keeps amounts as DECIMAL STRINGS end-to-end: `u128/add` for the ledger, `near/transfer_u128` for the move; sig covers the exact bytes. Guard `w-amt-ok`: non-empty, no "-" prefix, ≠ "0" — runs BEFORE verify (junk amounts never pay for crypto).
+3. **Session TTL** — `near/block_timestamp` returns a u128 DECIMAL STRING (ns > 61-bit tagged; Option A ruling) → `w:sk_exp = u128/add(ts, u128/mul(ttl,"1000000000"))`; `w_execute_session` refuses once `NOT (u128/lt ts exp)`. ttl=0 = never expires. Expired calls do NOT burn the nonce (check sits before verify + persist). `w_session_exp` view added.
+4. **Takeover-proof init** — v3 `w_init` overwrote `w:pk` with NO auth (any first caller steals a fresh deploy). v4: empty `w:pk` → first-init claim (deploy+init in one atomic near-kit batch closes the window); set `w:pk` → ROTATION: nonce gate + p256 sig over `npw-lisp-k:<nonce>:<newpk>` on the shared counter.
+
+Mock battery (near-mock scenario, `wallet-probe/target/scenario-v4.json`, clock pinned `now=2000000000` + `advance`): 20/21 — the one "fail" was a wrong literal in MY assert (contract computed expiry `2000003600000000000` correctly). Covers: first-init claim, foreign takeover → "bad nonce", amt guards pre-verify, u128-exact owner transfer (1.2e23 yocto > i64 max), replay+amt-swap rejected, deterministic TTL expiry ×2 without burning nonce, rm clears (session call → "bad session sig").
+
+On-chain battery on gkfund1 (nonce 11 → 18): deploy+rotate-same-key in ONE atomic `near.transaction(W).deployContract(...).functionCall('w_init',{public_key,nonce:'12',sig})` batch → see PROBE log below.
+
+Fixture notes: `/tmp/wv2.json` `priv` is a 64-char HEX STRING (not a byte list — Python `len/min/max` mislead); owner pub = `wv2.pk` = on-chain gkfund1 key (`p256:veaJY…`, also stored as `wv3.pk_b58`). `/tmp/wv3.json` `sess_priv` = 32B ed25519 SEED (nacl `fromSeed`). near-mock scenario `expect` matches output OR ANY storage kv substring — use long exact literals, never short fragments ("5" matches storage junk).
+
