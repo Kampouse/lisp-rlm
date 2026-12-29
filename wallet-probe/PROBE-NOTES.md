@@ -120,7 +120,7 @@ The emitter emitted BARE string bytes; `JSON.parse` on the near-kit side then sa
 
 ## v6 — fixture loss postmortem + fresh wallet on gkfund6 (2026-12-28)
 
-**Loss:** all v2–v5 fixtures lived in `/tmp` (`wv2.json` owner p256 priv, `wv3.json` session seed) and /tmp was wiped. The original generator created the owner key with `randomBytes(32)` — pure runtime randomness, unrecoverable. gkfund1's owner authority (`p256:veaJYgxK…`) is permanently orphaned: `w_init` re-key needs the old owner's `npw-lisp-k` rotation sig; sessions are dead too. ~1.27 NEAR recoverable only at the ACCOUNT level (the account's own FA key still exists in `~/.near-credentials/testnet/gkfund1.testnet.json` — e.g. DeleteAccount to a beneficiary; note storage persists across contract redeploy, so redeploying does NOT reset `w:pk`).
+**Loss:** all v2–v5 fixtures lived in `/tmp` (`wv2.json` owner p256 priv, `wv3.json` session seed) and /tmp was wiped. The original generator created the owner key with `randomBytes(32)` — pure runtime randomness, unrecoverable. gkfund1's owner authority (`p256:veaJYgxK…`) was permanently orphaned: `w_init` re-key needs the old owner's `npw-lisp-k` rotation sig; sessions were dead too. **Recovered 2026-12-28 via account-level `DeleteAccount`** (tx `214sCu4HGtk4zBs9ruDb4quR8RboX3nQd9GWXVM5mZKa`, beneficiary gork-agent, +1.2680 NEAR; account now `UNKNOWN_ACCOUNT` — redeploy alone would NOT have reset `w:pk`, delete was the only reset).
 
 **Rule (binding):** fixture privkeys NEVER in `/tmp`. Durable home: `~/.lisp-wallet-fixtures/` (0700 dir, 0600 files).
 
