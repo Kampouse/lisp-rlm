@@ -118,4 +118,14 @@ The emitter emitted BARE string bytes; `JSON.parse` on the near-kit side then sa
 
 **Signing procedure for the battery (noble 2.x is a trap):** `@noble/curves` 2.0.1 `sign(digest, priv)` produces sigs the contract (and a from-scratch ECDSA check) REJECT — its self-verify passes but the bytes aren't plain r||s-over-digest; `{prehash:true}` failed on-chain too (supersedes the line-70 note). Battery sigs are made by a ~40-line pure-python P-256 ECDSA signer (single sha256 digest, low-s normalized, hand-verified with the same scalar math); session sigs = tweetnacl `sign.detached(ascii_msg, fromSeed(sess_priv))` — no prehash on the ed25519 path (contract signs the raw `npw-lisp-s:` string). Mock probe lesson: json-provided byte-ish args (hex sig/msg) get mangled by the runner's materialization — embed sig/pk33 as SOURCE LITERALS in probe contracts for crypto tests.
 
+## v6 — fixture loss postmortem + fresh wallet on gkfund6 (2026-12-28)
+
+**Loss:** all v2–v5 fixtures lived in `/tmp` (`wv2.json` owner p256 priv, `wv3.json` session seed) and /tmp was wiped. The original generator created the owner key with `randomBytes(32)` — pure runtime randomness, unrecoverable. gkfund1's owner authority (`p256:veaJYgxK…`) is permanently orphaned: `w_init` re-key needs the old owner's `npw-lisp-k` rotation sig; sessions are dead too. ~1.27 NEAR recoverable only at the ACCOUNT level (the account's own FA key still exists in `~/.near-credentials/testnet/gkfund1.testnet.json` — e.g. DeleteAccount to a beneficiary; note storage persists across contract redeploy, so redeploying does NOT reset `w:pk`).
+
+**Rule (binding):** fixture privkeys NEVER in `/tmp`. Durable home: `~/.lisp-wallet-fixtures/` (0700 dir, 0600 files).
+
+**New wallet (v6):** `gkfund6.gork-agent.testnet` (sub-account — top-level `*.testnet` creation needs the registrar; `CreateAccountNotAllowed` otherwise). Create tx `Epp1cLfJZqJ6SDA6xhevmsNMhRHSm6MJwF6ooPGiMumG`: create + 2 NEAR from gork-agent + own FA key + deploy of the same v5b wasm (`VW2JegdQ…`), all atomic. Owner `p256:22w1VsMJ2SEhxGKRKDEMmkqUF2ofthcCSAtWRHxBupKQa` (fixtures `gkfund6-owner.json`), session key stored in `gkfund6-keys.json`.
+
+**Battery (all on-chain green):** `w_init` → owner pk returned; `w_add_session` (p256 over sha256 `npw-lisp-a:1:<sess>:86400`) → sess key; `w_execute_session` (tweetnacl over ASCII `npw-lisp-s:2:1000000000000000000`) → `"ok"`; views: `w_nonce` `"2"`, `w_spent` `"1000000000000000000"` EXACT, `w_session_key` matches, `w_session_exp` = +86400s. Signer now **committed**: `wallet-probe/p256sig.py` (sign/pub/b58/gen; writes 0600 fixtures; self-verifies each sig). Credential-file gotcha: near-cli FileKeyStore wants `private_key` = base58 of the **64-byte** nacl secretKey (not hex, not the 32-byte seed). drpc 429 handling: raw-fetch wrapper sleeps 60s; near-kit's internal retry can't cover its 60s-window limit — retry whole `.send()` after an existence re-check (idempotent rerun safe).
+
 
