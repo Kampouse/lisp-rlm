@@ -105,6 +105,16 @@ Closes the fire-and-forget ledger-drift risk: transfers the balance can't cover 
 
 **Gotcha: near-kit float-parses u128 view strings** (`w_spent` shows `2.2e+23`) — raw-RPC `call_function` + base64-decode of the result bytes is the only exact read. The scientific string lives only in the JS layer, never in storage.
 
+## v5b — JSON-quoted `near/return_str` (2026-12-28, landed) — FIXES the float-parse at the source
+
+The emitter emitted BARE string bytes; `JSON.parse` on the near-kit side then saw a numeric literal → `typeof: number | 2.201e+23`. Fix at the EMITTER level: `"near/return_str" =>` arm in `call_core.rs` now JSON-quotes (NEAR/serde convention) so every JSON client reads exact strings:
+
+- alloc `len*6+2` at rt heap; loop `i32.load8_u` src → `i32.store8` dst; escapes: `"`→`\"`, `\`→`\\`, <0x20→`\u00XX` (hex table); returns `(out<<32)|dst` (ptr ABI unchanged).
+- **Gotcha that cost the day: the Python rewrite DROPPED the inner If's `Else`** — printable bytes fell through `if b<0x20` with no store and no `out+=1` → all returns came back `""` (only the quotes) while the wasm still validated and looked right in disasm. Loop-entry markers via `log_utf8` proved the body RAN (2× `E` logged) but nothing stuck → restored the `Else` (plain store + `out+=1`). Lesson: after regenerating an If/Else chain, diff the branch STRUCTURE, not just the ops.
+- Earlier RMW byte-store attempt produced six stack-unbalanced If-branches (`values remaining on stack`) — plain store8/load8_u (align 0) is the working idiom.
+- **Battery**: scenario-v5 **22/22**; afp-clmm fee-ledger suite all green on fresh state (16/16, 14/14, 17/17, 11/11, 9/9, 16/16 — the OLD emitter fails these same scenarios 12/4 etc., they need quoted output). `scenario-v4.json` is a stale v4-era battery (expects pre-guard ordering) — superseded by v5, not chased.
+- mock `expect` is substring-contains → quoted values still match (`'19'` ⊂ `"19"`) — no scenario edits needed.
+
 **Signing procedure for the battery (noble 2.x is a trap):** `@noble/curves` 2.0.1 `sign(digest, priv)` produces sigs the contract (and a from-scratch ECDSA check) REJECT — its self-verify passes but the bytes aren't plain r||s-over-digest; `{prehash:true}` failed on-chain too (supersedes the line-70 note). Battery sigs are made by a ~40-line pure-python P-256 ECDSA signer (single sha256 digest, low-s normalized, hand-verified with the same scalar math); session sigs = tweetnacl `sign.detached(ascii_msg, fromSeed(sess_priv))` — no prehash on the ed25519 path (contract signs the raw `npw-lisp-s:` string). Mock probe lesson: json-provided byte-ish args (hex sig/msg) get mangled by the runner's materialization — embed sig/pk33 as SOURCE LITERALS in probe contracts for crypto tests.
 
 

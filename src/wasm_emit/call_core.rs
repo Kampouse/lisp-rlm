@@ -1298,6 +1298,16 @@ impl WasmEmitter {
                 self.need_host(25);
                 let packed = self.expr(&a[0])?;
                 let raw = self.local_idx("__retstr_raw");
+                let src_len = self.local_idx("__retstr_len");
+                let src_ptr = self.local_idx("__retstr_ptr");
+                let dst = self.local_idx("__retstr_dst");
+                let out = self.local_idx("__retstr_out");
+                let i = self.local_idx("__retstr_i");
+                let b = self.local_idx("__retstr_b");
+                let off = self.local_idx("__retstr_off");
+                let tmp = self.local_idx("__retstr_tmp");
+                let ma8 = wasm_encoder::MemArg { offset: 0, align: 0, memory_index: 0 };
+                let hex_table_off = self.alloc_data(b"0123456789abcdef");
                 let mut v = Vec::new();
                 // [fix 2026-10-02 double-eval] Emit the argument ONCE into a
                 // local, then extract len/ptr from the local. The old code
@@ -1305,6 +1315,196 @@ impl WasmEmitter {
                 // argument (storage write, promise create) executed twice.
                 v.extend(packed);
                 v.extend(self.emit_untag());
+                v.push(Instruction::LocalSet(raw));
+                // [fix 2026-12-28 json-quote] NEAR/serde convention: a String
+                // return value is JSON — bare (unquoted) bytes made every
+                // JSON client (near-kit/near-cli JSON.parse) read bare
+                // numeric-looking strings as f64s and silently corrupt
+                // u128 view values (2.2e+23). Emit JSON-quoted+escaped
+                // bytes: '"' escaped-body '"' (escape set: `"` and `\`
+                // → \-prefixed; control bytes → \u00XX; size worst-case
+                // len*6+2). Byte stores/loads use i32.store8/i32.load8_u —
+                // no word-RMW, no shared scratch locals (the aligned-store
+                // idiom's set+get pairs interact badly with local reuse).
+                v.push(Instruction::LocalGet(raw));
+                v.push(Instruction::I64Const(32));
+                v.push(Instruction::I64ShrU);
+                v.push(Instruction::LocalSet(src_len));
+                v.push(Instruction::LocalGet(raw));
+                v.push(Instruction::I32WrapI64);
+                v.push(Instruction::I64ExtendI32U);
+                v.push(Instruction::LocalSet(src_ptr));
+                // dst = rtheap alloc len*6+2 (unique per call, escapes to host)
+                v.push(Instruction::LocalGet(src_len));
+                v.push(Instruction::I64Const(6));
+                v.push(Instruction::I64Mul);
+                v.push(Instruction::I64Const(2));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::LocalSet(tmp));
+                v.extend(self.emit_rtheap_alloc(dst, tmp));
+                // out = 0; i = 0
+                v.push(Instruction::I64Const(0));
+                v.push(Instruction::LocalSet(out));
+                v.push(Instruction::I64Const(0));
+                v.push(Instruction::LocalSet(i));
+                // opening quote
+                v.push(Instruction::LocalGet(dst));
+                v.push(Instruction::LocalGet(out));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::I32WrapI64);
+                v.push(Instruction::I32Const(0x22));
+                v.push(Instruction::I32Store8(ma8));
+                v.push(Instruction::I64Const(1));
+                v.push(Instruction::LocalGet(out));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::LocalSet(out));
+                // scan loop
+                v.push(Instruction::Block(BlockType::Empty));
+                v.push(Instruction::Loop(BlockType::Empty));
+                v.push(Instruction::LocalGet(i));
+                v.push(Instruction::LocalGet(src_len));
+                v.push(Instruction::I64GeU);
+                v.push(Instruction::BrIf(1));
+                // b = src[i] (byte load)
+                v.push(Instruction::LocalGet(src_ptr));
+                v.push(Instruction::LocalGet(i));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::I32WrapI64);
+                v.push(Instruction::I32Load8U(ma8));
+                v.push(Instruction::I64ExtendI32U);
+                v.push(Instruction::LocalSet(b));
+                // if (b == '"' | b == '\\') → "\" + b (escape is backslash + itself)
+                v.push(Instruction::LocalGet(b));
+                v.push(Instruction::I64Const(0x22));
+                v.push(Instruction::I64Eq);
+                v.push(Instruction::LocalGet(b));
+                v.push(Instruction::I64Const(0x5C));
+                v.push(Instruction::I64Eq);
+                v.push(Instruction::I32Or);
+                v.push(Instruction::If(BlockType::Empty));
+                // "\\" then b
+                v.push(Instruction::LocalGet(dst));
+                v.push(Instruction::LocalGet(out));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::I32WrapI64);
+                v.push(Instruction::I32Const(0x5C));
+                v.push(Instruction::I32Store8(ma8));
+                v.push(Instruction::I64Const(1));
+                v.push(Instruction::LocalGet(out));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::LocalSet(out));
+                v.push(Instruction::LocalGet(dst));
+                v.push(Instruction::LocalGet(out));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::I32WrapI64);
+                v.push(Instruction::LocalGet(b));
+                v.push(Instruction::I32WrapI64);
+                v.push(Instruction::I32Store8(ma8));
+                v.push(Instruction::I64Const(1));
+                v.push(Instruction::LocalGet(out));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::LocalSet(out));
+                v.push(Instruction::Else);
+                // else if b < 0x20 → "\\u00XX
+                v.push(Instruction::LocalGet(b));
+                v.push(Instruction::I64Const(0x20));
+                v.push(Instruction::I64LtU);
+                v.push(Instruction::If(BlockType::Empty));
+                // "\\u00" prefix (4 bytes)
+                for (k, c) in [(0u32, 0x5Cu64), (1, 0x75), (2, 0x30), (3, 0x30)] {
+                    let _ = k;
+                    v.push(Instruction::LocalGet(dst));
+                    v.push(Instruction::LocalGet(out));
+                    v.push(Instruction::I64Add);
+                    v.push(Instruction::I32WrapI64);
+                    v.push(Instruction::I32Const(c as i32));
+                    v.push(Instruction::I32Store8(ma8));
+                    v.push(Instruction::I64Const(1));
+                    v.push(Instruction::LocalGet(out));
+                    v.push(Instruction::I64Add);
+                    v.push(Instruction::LocalSet(out));
+                }
+                // hi nibble: hex_table[b >> 4]
+                v.push(Instruction::LocalGet(b));
+                v.push(Instruction::I64Const(4));
+                v.push(Instruction::I64ShrU);
+                v.push(Instruction::I64Const(hex_table_off as i64));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::I32WrapI64);
+                v.push(Instruction::I32Load8U(ma8));
+                v.push(Instruction::I64ExtendI32U);
+                v.push(Instruction::LocalSet(tmp));
+                v.push(Instruction::LocalGet(dst));
+                v.push(Instruction::LocalGet(out));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::I32WrapI64);
+                v.push(Instruction::LocalGet(tmp));
+                v.push(Instruction::I32WrapI64);
+                v.push(Instruction::I32Store8(ma8));
+                v.push(Instruction::I64Const(1));
+                v.push(Instruction::LocalGet(out));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::LocalSet(out));
+                // lo nibble: hex_table[b & 0xF]
+                v.push(Instruction::LocalGet(b));
+                v.push(Instruction::I64Const(0x0F));
+                v.push(Instruction::I64And);
+                v.push(Instruction::I64Const(hex_table_off as i64));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::I32WrapI64);
+                v.push(Instruction::I32Load8U(ma8));
+                v.push(Instruction::I64ExtendI32U);
+                v.push(Instruction::LocalSet(tmp));
+                v.push(Instruction::LocalGet(dst));
+                v.push(Instruction::LocalGet(out));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::I32WrapI64);
+                v.push(Instruction::LocalGet(tmp));
+                v.push(Instruction::I32WrapI64);
+                v.push(Instruction::I32Store8(ma8));
+                v.push(Instruction::I64Const(1));
+                v.push(Instruction::LocalGet(out));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::LocalSet(out));
+                v.push(Instruction::Else); // printable byte
+                v.push(Instruction::LocalGet(dst));
+                v.push(Instruction::LocalGet(out));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::I32WrapI64);
+                v.push(Instruction::LocalGet(b));
+                v.push(Instruction::I32WrapI64);
+                v.push(Instruction::I32Store8(ma8));
+                v.push(Instruction::I64Const(1));
+                v.push(Instruction::LocalGet(out));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::LocalSet(out));
+                v.push(Instruction::End); // b<0x20
+                v.push(Instruction::End); // quote/backslash
+                // i += 1; loop
+                v.push(Instruction::LocalGet(i));
+                v.push(Instruction::I64Const(1));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::LocalSet(i));
+                v.push(Instruction::Br(0));
+                v.push(Instruction::End); // loop
+                v.push(Instruction::End); // block
+                // closing quote
+                v.push(Instruction::LocalGet(dst));
+                v.push(Instruction::LocalGet(out));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::I32WrapI64);
+                v.push(Instruction::I32Const(0x22));
+                v.push(Instruction::I32Store8(ma8));
+                v.push(Instruction::I64Const(1));
+                v.push(Instruction::LocalGet(out));
+                v.push(Instruction::I64Add);
+                v.push(Instruction::LocalSet(out));
+                // raw = (out << 32) | dst → value_return
+                v.push(Instruction::LocalGet(out));
+                v.push(Instruction::I64Const(32));
+                v.push(Instruction::I64Shl);
+                v.push(Instruction::LocalGet(dst));
+                v.push(Instruction::I64Or);
                 v.push(Instruction::LocalSet(raw));
                 v.push(Instruction::LocalGet(raw));
                 v.push(Instruction::I64Const(32));
